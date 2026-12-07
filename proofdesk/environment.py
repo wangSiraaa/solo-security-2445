@@ -5,6 +5,7 @@ from pathlib import Path
 from .actors import AuthorDesk, EditorStation, Person, ProofTerminal
 from .audit import AuditLog
 from .cabinet import TrustedCabinet
+from .lexicon import InstitutionalLexicon
 from .library import Library
 from .trust import LocalTrust
 
@@ -74,6 +75,7 @@ class DeskEnvironment:
             trust=self.trust,
             cabinet=self.cabinet,
         )
+        self.lexicon = InstitutionalLexicon(self.root / "lexicon.json")
 
     def restart(self) -> "DeskEnvironment":
         """Simulate restart while retaining files and local credentials."""

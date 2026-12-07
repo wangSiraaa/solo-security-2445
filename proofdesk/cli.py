@@ -7,8 +7,10 @@ import unittest
 from pathlib import Path
 
 from .actors import DELIVERY_DESIGNS
+from .common import read_json
 from .environment import DeskEnvironment
-from .scenario import run_all_scenarios
+from .lexicon import InstitutionalLexicon
+from .scenario import run_all_scenarios, run_lexicon_story
 
 
 def format_demo(results: dict) -> str:
@@ -89,11 +91,90 @@ def cmd_demo(args: argparse.Namespace) -> int:
     if args.fresh and state.exists():
         shutil.rmtree(state)
     results = run_all_scenarios(state)
-    text = format_demo(results)
+    lexicon = run_lexicon_story(state / "lexicon")
+    text = format_demo(results) + "\n\n" + fmt_lexicon_story(lexicon)
     print(text)
     report_path = state / "DEMO-REPORT.txt"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(text + "\n", encoding="utf-8")
+    return 0
+
+
+def fmt_lexicon_story(result: dict) -> str:
+    v1 = result["version_one"]
+    v2 = result["version_two"]
+    lines = [
+        "【两校共建期：教学词条、教研许可与本地外校练习词典】",
+        "五处真实落稿构成旧版例句：",
+    ]
+    for step in result["steps"]:
+        lines.append(f"  {step['rev_id']}  {step['status']}  {step['note']}")
+    lines.append(
+        f"  候签/待合并件：{result['pending_merge']['merge_id']} "
+        f"({','.join(result['pending_merge']['reasons'])}); "
+        f"自动变成可读词条={result['pending_merge']['became_readable']}"
+    )
+    lines.append(
+        f"  提取：采信 {len(result['extracted']['imported'])} 条真实落稿；"
+        f"拒收 {len(result['extracted']['rejected'])} 条非落稿材料"
+    )
+    lines.append(
+        f"  版本 v{v1['version']}：{v1['entry_count']} 条，持有期至 {v1['holdings_until']}；"
+        "一条受限许可翌日到期。"
+    )
+    acc = v2["accounts"]
+    lines.append(
+        f"  翌日按有效来源替换后 v{v2['version']}：{v2['entry_count']} 条；"
+        f"重叠许可 {acc['overlap_count']} 条，切换缺词 {acc['dropped_count']} 条，"
+        f"既有练习记录保留可复看 {acc['existing_practice_records_kept_valid']} 条。"
+    )
+    lines.append(
+        f"  同份正式材料改授权等级：可分发词条 {result['authorization_tier_effect']['before']}"
+        f" → {result['authorization_tier_effect']['after_internal']}。"
+    )
+    lines.append(
+        f"  当期准用资格失效：v{result['stopped_version']} 停止使用相应材料；"
+        f"重建结果={result['rebuild_after_invalidation']}。"
+    )
+    lines.append(
+        f"  可查询的本地外校练习词典：{result['exports']['v1']} 等。"
+    )
+    return "\n".join(lines)
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    env = DeskEnvironment(Path(args.state))
+    lex = env.lexicon
+    lex.import_library(env.library)
+    version = lex.build_version()
+    export = lex.export_practice_dictionary(Path(args.out), version=version.version)
+    print(f"已写出本地外校练习词典 v{version.version}：{args.out}（{len(export['entries'])} 条）")
+    return 0
+
+
+def cmd_query(args: argparse.Namespace) -> int:
+    path = Path(args.export)
+    export = read_json(path)
+    if export is None:
+        print(f"找不到导出词典：{path}", file=sys.stderr)
+        return 1
+    hits = InstitutionalLexicon.query_local(export, args.text)
+    if not hits:
+        print(f"未命中：{args.text}")
+        return 0
+    for hit in hits:
+        print(f"{hit['example_id']}  v{export['version']}  {hit['sentence']}")
+        print(f"  目标词：{hit['target']}  来源修订：{hit['rev_id']}  发布范围：{hit['distribution']}")
+        print(f"  同源关系：{hit['same_source_relation']}")
+    return 0
+
+
+def cmd_lexicon(args: argparse.Namespace) -> int:
+    state = Path(args.state)
+    if args.fresh and state.exists():
+        shutil.rmtree(state)
+    result = run_lexicon_story(state)
+    print(fmt_lexicon_story(result))
     return 0
 
 
@@ -131,6 +212,24 @@ def build_parser() -> argparse.ArgumentParser:
     report = sub.add_parser("report", help="reload persisted library and show revision report")
     report.add_argument("--state", required=True)
     report.set_defaults(func=cmd_report)
+
+    lexicon = sub.add_parser(
+        "lexicon",
+        help="extract teaching entries, build local external practice dictionaries and account switches",
+    )
+    lexicon.add_argument("--state", default="lexicon-state")
+    lexicon.add_argument("--fresh", action="store_true")
+    lexicon.set_defaults(func=cmd_lexicon)
+
+    query = sub.add_parser("query", help="query an exported local practice dictionary offline")
+    query.add_argument("--export", required=True)
+    query.add_argument("--text", required=True)
+    query.set_defaults(func=cmd_query)
+
+    export = sub.add_parser("export", help="write a local practice dictionary from a library state")
+    export.add_argument("--state", required=True)
+    export.add_argument("--out", required=True)
+    export.set_defaults(func=cmd_export)
 
     designs = sub.add_parser("designs", help="explain the two author-selectable delivery designs")
     designs.set_defaults(func=cmd_designs)
